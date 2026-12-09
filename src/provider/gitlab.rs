@@ -31,6 +31,7 @@ struct Project {
     web_url: String,
     ssh_url_to_repo: String,
     http_url_to_repo: String,
+    default_branch: Option<String>,
 }
 
 /// A (sub)group from the GitLab API
@@ -43,6 +44,23 @@ struct Group {
 const PER_PAGE: u8 = 100;
 
 impl GitLab {
+    fn headers(&self) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if let Some(ref token) = self.private_token {
+            match HeaderValue::from_str(token) {
+                Ok(token) => {
+                    headers.insert("PRIVATE-TOKEN", token);
+                }
+                Err(err) => {
+                    error!("Unable to parse PRIVATE_TOKEN: {err}");
+                }
+            }
+        } else {
+            warn!("PRIVATE_TOKEN not set")
+        }
+        headers
+    }
+
     fn get_paged<T: serde::de::DeserializeOwned>(
         &self,
         url: &str,
@@ -149,6 +167,26 @@ impl Provider for GitLab {
         self.get_mirror_repos_for_shard(None)
     }
 
+    fn set_default_branch(&self, mirror: &Mirror, branch: &str) -> Result<(), String> {
+        let url = format!("{}/api/v4/projects/{}", self.url, mirror.destination_id);
+
+        let res = Client::new()
+            .put(&url)
+            .headers(self.headers())
+            .form(&[("default_branch", branch)])
+            .send()
+            .map_err(|e| format!("Unable to connect to: {url} ({e})"))?;
+
+        if res.status() != StatusCode::OK {
+            return Err(format!(
+                "API call received invalid status ({}) for: {url} ({})",
+                res.status(),
+                res.text().unwrap_or_default()
+            ));
+        }
+        Ok(())
+    }
+
     fn get_mirror_repos_for_shard(
         &self,
         shard: Option<Shard>,
@@ -157,19 +195,7 @@ impl Provider for GitLab {
 
         let use_http = self.use_http;
 
-        let mut headers = HeaderMap::new();
-        if let Some(ref token) = self.private_token {
-            match HeaderValue::from_str(token) {
-                Ok(token) => {
-                    headers.insert("PRIVATE-TOKEN", token);
-                }
-                Err(err) => {
-                    error!("Unable to parse PRIVATE_TOKEN: {err}");
-                }
-            }
-        } else {
-            warn!("PRIVATE_TOKEN not set")
-        }
+        let headers = self.headers();
 
         let groups = if self.recursive {
             self.get_subgroups(&self.group, &client, &headers).or_else(
@@ -211,6 +237,9 @@ impl Provider for GitLab {
                         destination,
                         refspec: desc.refspec,
                         lfs: desc.lfs,
+                        default_branch: desc.default_branch,
+                        destination_default_branch: p.default_branch,
+                        destination_id: p.id,
                     };
                     mirrors.push(Ok(m));
                 }

@@ -125,6 +125,10 @@ struct Opt {
     /// Timeout in seconds for individual git operations
     #[arg(long, value_parser = parse_duration)]
     git_timeout: Option<Duration>,
+
+    /// Keep the destination's default branch on the origin's, or on `default_branch` from the description
+    #[arg(long)]
+    sync_default_branch: bool,
 }
 
 fn parse_duration(arg: &str) -> Result<Duration, std::num::ParseIntError> {
@@ -147,6 +151,7 @@ impl From<Opt> for MirrorOptions {
             fail_on_sync_error: opt.fail_on_sync_error,
             mirror_lfs: opt.lfs,
             git_timeout: opt.git_timeout,
+            sync_default_branch: opt.sync_default_branch,
         }
     }
 }

@@ -23,7 +23,7 @@ serde_json = "1.0.150"
 serde_yaml = "0.9.34-deprecated"
 fs2 = "0.4.3"
 prometheus = "0.14.0"
-reqwest = {version = "0.13.4", features = ["blocking"] }
+reqwest = {version = "0.13.4", features = ["blocking", "form"] }
 junit-report = "0.9.1"
 clap = { version = "4.6.1", features = [ "derive", "cargo", "env" ]}
 thiserror = "2.0.18"

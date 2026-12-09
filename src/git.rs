@@ -80,6 +80,8 @@ pub trait GitWrapper {
         refspec: &Option<Vec<String>>,
         lfs: bool,
     ) -> Result<(), Box<GitError>>;
+    /// The branch `HEAD` points to
+    fn git_head_branch(&self, repo_dir: &Path) -> Result<String, Box<GitError>>;
 }
 
 /// Git command line wrapper
@@ -104,7 +106,11 @@ impl Git {
         git
     }
 
-    fn run_cmd(&self, mut cmd: Command) -> Result<(), Box<GitError>> {
+    fn run_cmd(&self, cmd: Command) -> Result<(), Box<GitError>> {
+        self.run_cmd_output(cmd).map(|_| ())
+    }
+
+    fn run_cmd_output(&self, mut cmd: Command) -> Result<String, Box<GitError>> {
         let cmd_str = format!("{:?}", cmd);
 
         let result: Result<Output, CommandExecutionError> = match self.timeout {
@@ -123,7 +129,7 @@ impl Git {
                     debug!("Stderr: {stderr}");
                 }
                 if o.status.success() {
-                    Ok(())
+                    Ok(stdout)
                 } else {
                     Err(Box::new(GitError::GitCommandError {
                         cmd_str,
@@ -134,6 +140,29 @@ impl Git {
             }
             Err(err) => Err(Box::new((err, cmd_str).into())),
         }
+    }
+
+    /// Point `HEAD` at the origin's current default branch, as a fresh clone would
+    fn git_follow_origin_head(&self, repo_dir: &Path) -> Result<(), Box<GitError>> {
+        let mut ls_remote_cmd = self.git_base_cmd();
+        ls_remote_cmd
+            .current_dir(repo_dir)
+            .args(["ls-remote", "--symref", "origin", "HEAD"]);
+
+        let output = self.run_cmd_output(ls_remote_cmd)?;
+        let Some(head) = output
+            .lines()
+            .find_map(|line| line.strip_prefix("ref: ")?.strip_suffix("\tHEAD"))
+        else {
+            return Ok(());
+        };
+
+        let mut symbolic_ref_cmd = self.git_base_cmd();
+        symbolic_ref_cmd
+            .current_dir(repo_dir)
+            .args(["symbolic-ref", "HEAD", head]);
+
+        self.run_cmd(symbolic_ref_cmd)
     }
 
     fn run_cmd_with_timeout(
@@ -264,6 +293,8 @@ impl GitWrapper for Git {
 
         self.run_cmd(remote_update_cmd)?;
 
+        self.git_follow_origin_head(repo_dir)?;
+
         if self.lfs_enabled && lfs {
             let mut lfs_fetch_cmd = self.git_base_cmd();
             lfs_fetch_cmd.args(["lfs", "fetch"]).current_dir(repo_dir);
@@ -303,6 +334,14 @@ impl GitWrapper for Git {
             push_cmd.args(["--mirror", dest]);
         }
         self.run_cmd(push_cmd)
+    }
+
+    fn git_head_branch(&self, repo_dir: &Path) -> Result<String, Box<GitError>> {
+        let mut cmd = self.git_base_cmd();
+        cmd.current_dir(repo_dir)
+            .args(["symbolic-ref", "--short", "HEAD"]);
+
+        Ok(self.run_cmd_output(cmd)?.trim().to_owned())
     }
 }
 
@@ -362,6 +401,48 @@ mod tests {
             }
             _ => panic!("Unknown fixture mode: {mode}"),
         }
+    }
+
+    #[test]
+    fn update_follows_origin_head() {
+        let dir = std::env::temp_dir().join(format!("git-mirror-head-{}", std::process::id()));
+        let origin = dir.join("origin");
+        let mirror = dir.join("mirror");
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        let git = Git::new("git".to_owned(), false, None);
+        let origin_str = origin.to_str().unwrap();
+
+        run(&["init", "-q", "-b", "dev", origin_str]);
+        run(&[
+            "-C",
+            origin_str,
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ]);
+        git.git_clone_mirror(origin_str, &mirror, false).unwrap();
+        // Git 2.48+ follows the origin's HEAD on its own; test the explicit update
+        run(&[
+            "-C",
+            mirror.to_str().unwrap(),
+            "config",
+            "remote.origin.followRemoteHEAD",
+            "never",
+        ]);
+        run(&["-C", origin_str, "branch", "-m", "dev", "main"]);
+        git.git_update_mirror(origin_str, &mirror, false).unwrap();
+
+        assert_eq!(git.git_head_branch(&mirror).unwrap(), "main");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn assert_large_output(mode: &str) {

@@ -75,6 +75,20 @@ git-mirror -g mirror-test --git-timeout 120
 
 This will limit any `git` invocation to 120 seconds. If a `git` command reaches this threshold, the repository will be aborted and the next job in line will be taken up by the worker.
 
+### Following the origin's default branch
+
+Git does not push which branch is the default, so a mirror keeps the default branch it got with
+its first push. With `--sync-default-branch`, `git-mirror` switches the destination's default
+branch to the origin's whenever they differ (GitLab only):
+
+```sh
+git-mirror -g mirror-test --sync-default-branch
+```
+
+Branches are pushed before the switch, so it also recovers mirrors whose old default branch was
+turned into a tag upstream, which GitLab otherwise rejects. Set `default_branch` in the
+description to use another branch than the origin's.
+
 ### Description format
 
 For `git-mirror` to mirror a repository it needs to know where to sync from.
@@ -100,6 +114,8 @@ A list of currently supported fields
   See also https://git-scm.com/book/en/v2/Git-Internals-The-Refspec
 
   Note: If set, this field would override the default (global) refspec from the command line option `--refspec`, if specified. Multiple refs can be set by repeating the option.
+
+- `default_branch` Branch to use as the destination's default instead of the origin's, only relevant if git-mirror is started with `--sync-default-branch`
 
 Any other fields are ignored
 

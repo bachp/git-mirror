@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Added
+
+- Add `--sync-default-branch` to keep the destination's default branch on the origin's, or on `default_branch` from the description (GitLab only).
+
+### Fixed
+
+- Keep the cached repository's `HEAD` on the origin's default branch, so `git lfs fetch` no longer fails after the origin deletes its old default branch.
+
 ## [0.14.18] - 2026-11-24
 
 ### Added

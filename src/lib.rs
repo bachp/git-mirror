@@ -21,7 +21,7 @@ use std::time::Duration;
 use fs2::FileExt;
 
 // Used for error and debug logging
-use log::{debug, error, info, trace};
+use log::{debug, error, info, trace, warn};
 
 // Used to create sane local directory names
 use slug::slugify;
@@ -42,19 +42,22 @@ use junit_report::{ReportBuilder, TestCase, TestCaseBuilder, TestSuite, TestSuit
 use prometheus::register_gauge_vec;
 use prometheus::{Encoder, TextEncoder};
 
-use provider::{MirrorError, MirrorResult, Provider};
+use provider::{Mirror, MirrorError, MirrorResult, Provider};
 
 use git::{Git, GitError, GitWrapper};
 
 use error::{GitMirrorError, Result};
 
 pub fn mirror_repo(
-    origin: &str,
-    destination: &str,
+    provider: &dyn Provider,
+    mirror: &Mirror,
     refspec: &Option<Vec<String>>,
-    lfs: bool,
     opts: &MirrorOptions,
 ) -> Result<()> {
+    let origin = mirror.origin.as_str();
+    let destination = mirror.destination.as_str();
+    let lfs = mirror.lfs;
+
     if opts.dry_run {
         return Ok(());
     }
@@ -88,6 +91,10 @@ pub fn mirror_repo(
         )));
     }
 
+    if opts.sync_default_branch {
+        sync_default_branch(provider, mirror, refspec, &git, &origin_dir)?;
+    }
+
     info!("Push to destination {destination}");
 
     git.git_push_mirror(destination, &origin_dir, refspec, lfs)?;
@@ -105,7 +112,74 @@ pub fn mirror_repo(
     Ok(())
 }
 
-fn run_sync_task(v: &[MirrorResult], label: &str, opts: &MirrorOptions) -> TestSuite {
+/// Switch the destination's default branch to the configured one, or else to the origin's.
+///
+/// Branches are pushed first: the destination may reject the full push while its
+/// default branch is a name the origin now uses for a tag.
+fn sync_default_branch(
+    provider: &dyn Provider,
+    mirror: &Mirror,
+    refspec: &Option<Vec<String>>,
+    git: &Git,
+    origin_dir: &Path,
+) -> Result<()> {
+    let Some(current) = &mirror.destination_default_branch else {
+        return Ok(());
+    };
+    let branch = match &mirror.default_branch {
+        Some(branch) => branch.clone(),
+        None => git.git_head_branch(origin_dir)?,
+    };
+    if *current == branch {
+        return Ok(());
+    }
+
+    info!(
+        "Switch default branch of {} from {current} to {branch}",
+        mirror.destination
+    );
+    let branch_refspec = branch_refspec(refspec);
+    if !branch_refspec.is_empty() {
+        git.git_push_mirror(
+            &mirror.destination,
+            origin_dir,
+            &Some(branch_refspec),
+            mirror.lfs,
+        )?;
+    }
+    if let Err(e) = provider.set_default_branch(mirror, &branch) {
+        warn!(
+            "Unable to switch default branch of {} to {branch} ({e})",
+            mirror.destination
+        );
+    }
+    Ok(())
+}
+
+/// The part of `refspec` that pushes branches
+fn branch_refspec(refspec: &Option<Vec<String>>) -> Vec<String> {
+    match refspec {
+        Some(r) => r
+            .iter()
+            .filter(|spec| {
+                !spec
+                    .rsplit(':')
+                    .next()
+                    .unwrap_or(spec)
+                    .starts_with("refs/tags/")
+            })
+            .cloned()
+            .collect(),
+        None => vec!["+refs/heads/*:refs/heads/*".to_owned()],
+    }
+}
+
+fn run_sync_task(
+    provider: &dyn Provider,
+    v: &[MirrorResult],
+    label: &str,
+    opts: &MirrorOptions,
+) -> TestSuite {
     // Give the work to the worker pool
     rayon::ThreadPoolBuilder::new()
         .num_threads(opts.worker_count)
@@ -177,7 +251,7 @@ fn run_sync_task(v: &[MirrorResult], label: &str, opts: &MirrorOptions) -> TestS
                         }
                     };
                     trace!("Refspec used: {refspec:?}");
-                    match mirror_repo(&x.origin, &x.destination, refspec, x.lfs, opts) {
+                    match mirror_repo(provider, x, refspec, opts) {
                         Ok(_) => {
                             println!(
                                 "END(OK) {}/{} [{}]: {}",
@@ -276,6 +350,7 @@ pub struct MirrorOptions {
     pub fail_on_sync_error: bool,
     pub mirror_lfs: bool,
     pub git_timeout: Option<Duration>,
+    pub sync_default_branch: bool,
 }
 
 pub fn do_mirror(provider: Box<dyn Provider>, opts: &MirrorOptions) -> Result<()> {
@@ -343,7 +418,7 @@ pub fn do_mirror_with_shard(
         .with_label_values(&[&label])
         .set(OffsetDateTime::now_utc().unix_timestamp() as f64);
 
-    let ts = run_sync_task(&v, &label, opts);
+    let ts = run_sync_task(provider.as_ref(), &v, &label, opts);
 
     end_time
         .with_label_values(&[&label])
@@ -380,4 +455,26 @@ fn write_junit_report(f: &Path, ts: TestSuite) {
     let report = ReportBuilder::default().add_testsuite(ts).build();
     let mut file = File::create(f).unwrap();
     report.write_xml(&mut file).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branch_refspec_drops_tags() {
+        let refspec = [
+            "+refs/tags/*:refs/tags/*",
+            "+refs/heads/*:refs/heads/*",
+            "master",
+        ]
+        .map(String::from)
+        .to_vec();
+
+        assert_eq!(
+            branch_refspec(&Some(refspec)),
+            ["+refs/heads/*:refs/heads/*", "master"]
+        );
+        assert_eq!(branch_refspec(&None), ["+refs/heads/*:refs/heads/*"]);
+    }
 }

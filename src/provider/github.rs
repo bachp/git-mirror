@@ -107,6 +107,9 @@ impl Provider for GitHub {
                         destination,
                         refspec: desc.refspec,
                         lfs: desc.lfs,
+                        default_branch: desc.default_branch,
+                        destination_default_branch: None,
+                        destination_id: p.id,
                     };
                     mirrors.push(Ok(m));
                 }
