@@ -289,20 +289,30 @@ impl GitWrapper for Git {
             self.run_cmd(lfs_install_cmd)?;
         }
 
-        let mut push_cmd = self.git_base_cmd();
-        push_cmd.current_dir(repo_dir);
-        // override the git lfs url when pushing, in case a .lfsconfig with a different URL exists
-        push_cmd.args(["-c", &format!("lfs.url={dest}")]);
-        push_cmd.args(["push", "-f"]);
-        if let Some(r) = &refspec {
-            push_cmd.arg(dest);
-            for spec in r.iter() {
-                push_cmd.arg(spec);
-            }
-        } else {
-            push_cmd.args(["--mirror", dest]);
+        let push_cmd = || {
+            let mut cmd = self.git_base_cmd();
+            cmd.current_dir(repo_dir);
+            // override the git lfs url when pushing, in case a .lfsconfig with a different URL exists
+            cmd.args(["-c", &format!("lfs.url={dest}")]);
+            cmd.args(["push", "-f"]);
+            cmd
+        };
+
+        let Some(r) = &refspec else {
+            let mut cmd = push_cmd();
+            cmd.args(["--mirror", dest]);
+            return self.run_cmd(cmd);
+        };
+
+        // Push each refspec on its own, as a rejected ref fails the whole push
+        let (excludes, includes): (Vec<_>, Vec<_>) = r.iter().partition(|s| s.starts_with('^'));
+        let mut result = Ok(());
+        for spec in includes {
+            let mut cmd = push_cmd();
+            cmd.arg(dest).arg(spec).args(&excludes);
+            result = result.and(self.run_cmd(cmd));
         }
-        self.run_cmd(push_cmd)
+        result
     }
 }
 
@@ -435,5 +445,51 @@ mod tests {
     #[test]
     fn times_out_when_exited_command_leaves_output_pipes_open() {
         assert_timeout("orphan");
+    }
+
+    #[test]
+    fn rejected_refspec_does_not_block_the_others() {
+        let dir = std::env::temp_dir().join(format!("git-mirror-push-{}", std::process::id()));
+        let (src, dest) = (dir.join("src"), dir.join("dest.git"));
+        let git_in = |cwd: &Path, args: &[&str]| {
+            let output = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        git_in(&dir, &["init", "-q", "-b", "main", "src"]);
+        git_in(&dir, &["init", "-q", "--bare", "dest.git"]);
+        git_in(&src, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git_in(&src, &["branch", "excluded"]);
+        git_in(&src, &["tag", "rejected"]);
+        let hook = dest.join("hooks/pre-receive");
+        std::fs::write(&hook, "#!/bin/sh\n! grep -q ' refs/tags/'\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let refspec = [
+            "+refs/tags/*:refs/tags/*",
+            "+refs/heads/*:refs/heads/*",
+            "^refs/heads/excluded",
+        ];
+        let result = Git::new("git".into(), false, None).git_push_mirror(
+            dest.to_str().unwrap(),
+            &src,
+            &Some(refspec.map(String::from).to_vec()),
+            false,
+        );
+        let refs = git_in(&dest, &["for-each-ref", "--format=%(refname)"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(result.is_err());
+        assert_eq!(refs, "refs/heads/main\n");
     }
 }

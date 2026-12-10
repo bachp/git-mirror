@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- Push each refspec separately, so a ref the destination rejects no longer blocks the others.
+
 ## [0.14.18] - 2026-11-24
 
 ### Added
