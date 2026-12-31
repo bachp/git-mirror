@@ -11,10 +11,12 @@ mod shard;
 
 pub use shard::Shard;
 
+use std::collections::HashMap;
 use std::fs;
 use std::fs::File;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
 // File locking
@@ -133,6 +135,12 @@ fn run_sync_task(v: &[MirrorResult], label: &str, opts: &MirrorOptions) -> TestS
     )
     .unwrap();
 
+    // A push and a pull can share a checkout. Protect it through push and cleanup.
+    let checkout_locks: HashMap<_, _> = v
+        .iter()
+        .flatten()
+        .map(|m| (slugify(&m.origin), Mutex::new(())))
+        .collect();
     let total = v.len();
     let results = v
         .par_iter()
@@ -142,6 +150,7 @@ fn run_sync_task(v: &[MirrorResult], label: &str, opts: &MirrorOptions) -> TestS
             let start = OffsetDateTime::now_utc();
             match x {
                 Ok(x) => {
+                    let _guard = checkout_locks[&slugify(&x.origin)].lock().unwrap();
                     let name = format!("{} -> {}", x.origin, x.destination);
                     let proj_fail = proj_fail.clone();
                     let proj_ok = proj_ok.clone();

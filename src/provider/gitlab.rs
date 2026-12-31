@@ -12,7 +12,7 @@ use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderValue};
 
 use crate::Shard;
-use crate::provider::{Desc, Mirror, MirrorError, MirrorResult, Provider};
+use crate::provider::{Mirror, MirrorResult, Provider};
 
 #[derive(Debug)]
 pub struct GitLab {
@@ -194,30 +194,16 @@ impl Provider for GitLab {
             .into_iter()
             .filter(|p| shard.is_none_or(|shard| shard.contains(p.id)))
         {
-            match serde_yaml::from_str::<Desc>(&p.description) {
-                Ok(desc) => {
-                    if desc.skip {
-                        mirrors.push(Err(MirrorError::Skip(p.web_url)));
-                        continue;
-                    }
-                    trace!("{0} -> {1}", desc.origin, p.ssh_url_to_repo);
-                    let destination = if use_http {
-                        p.http_url_to_repo
-                    } else {
-                        p.ssh_url_to_repo
-                    };
-                    let m = Mirror {
-                        origin: desc.origin,
-                        destination,
-                        refspec: desc.refspec,
-                        lfs: desc.lfs,
-                    };
-                    mirrors.push(Ok(m));
-                }
-                Err(e) => {
-                    mirrors.push(Err(MirrorError::Description(p.web_url, e)));
-                }
-            }
+            let repo_url = if use_http {
+                p.http_url_to_repo
+            } else {
+                p.ssh_url_to_repo
+            };
+            mirrors.push(Mirror::from_description(
+                &p.description,
+                p.web_url,
+                repo_url,
+            ));
         }
 
         Ok(mirrors)

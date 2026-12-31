@@ -7,8 +7,8 @@ Git Mirror will watch a GitLab or GitHub groups and keep it in sync with externa
 Install git and git-lfs.
 
 1. Create group on your gitlab instance or gitlab.com. e.g. `mirror-test`
-2. Add a repository you like to sync to. e.g `my-project`
-3. Add a description to the project in YAML format containing an `origin` field. e.g. `origin: https://git.example.org/my-project.git`
+2. Add a repository you want to sync, e.g. `my-project`.
+3. Set the project's [YAML description](#description-format) to `origin: https://git.example.org/my-project.git` to pull from that repository, or use `destination` to push to it.
 4. Execute  set the `PRIVATE_TOKEN` environment variable a personal access token or your private token and execute `git-mirror`
 
 ``` sh
@@ -30,7 +30,7 @@ git-mirror -g mirror-test -u http://gitlab.example.org
 git-mirror -g mirror-test -c 8
 ```
 
-This will execute at most 8 sync jobs in parallel
+This will execute at most 8 sync jobs in parallel. Jobs that share a local checkout run one at a time.
 
 ### Sharding across multiple runs
 
@@ -77,19 +77,31 @@ This will limit any `git` invocation to 120 seconds. If a `git` command reaches 
 
 ### Description format
 
-For `git-mirror` to mirror a repository it needs to know where to sync from.
-In order to achive this `git-mirror` expects the description field of a mirrored project to
-be valid [YAML](http://yaml.org/) with at least an `origin` field.
+Set exactly one of `origin` or `destination` in the [YAML](http://yaml.org/) description
+of your GitHub or GitLab project.
+
+Use `origin` to pull changes from an external repository into the project.
 
 ``` yaml
 origin: https://git.example.org/my-project.git
 ```
 
+Use `destination` to push changes from the project to an external repository.
+
+``` yaml
+destination: https://git.example.org/my-project.git
+```
+
+`git-mirror` uses SSH for the project by default. In either direction, `--http` selects
+the project's HTTP(S) URL and leaves the URL in the description unchanged.
+Use `--dry-run` to check the direction first. A mirror push can overwrite or delete
+branches and tags at the destination.
+
 A list of currently supported fields
 
 - `origin` Source repository to mirror from
+- `destination` Target repository to mirror to
 - `skip`   Temporarily exclude a project from syncing by adding `skip: true`
-- `destination` Reserved for future use
 - `lfs` Disable git lfs mirror for a specific repo with `lfs: false` (default is `true`), only relevant if git-mirror is started with `--lfs`
 - `refspec` Push only refspec.
   Add the refspec list to use it. Any valid refspec is possible.
@@ -103,9 +115,9 @@ A list of currently supported fields
 
 Any other fields are ignored
 
-### Mirror to GitHub
+### Mirror with GitHub
 
-`git-mirror` also supports mirroring to GitHub.
+`git-mirror` also supports mirroring to and from GitHub.
 
 This can be done by specifying GitHub as provider:
 

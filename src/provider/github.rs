@@ -13,7 +13,7 @@ use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, HeaderMap, HeaderValue, USER_AGENT};
 
 use crate::Shard;
-use crate::provider::{Desc, Mirror, MirrorError, MirrorResult, Provider};
+use crate::provider::{Mirror, MirrorResult, Provider};
 
 pub struct GitHub {
     pub url: String,
@@ -94,26 +94,12 @@ impl Provider for GitHub {
             .into_iter()
             .filter(|p| shard.is_none_or(|shard| shard.contains(p.id)))
         {
-            match serde_yaml::from_str::<Desc>(&p.description.unwrap_or_default()) {
-                Ok(desc) => {
-                    if desc.skip {
-                        mirrors.push(Err(MirrorError::Skip(p.url)));
-                        continue;
-                    }
-                    trace!("{0} -> {1}", desc.origin, p.ssh_url);
-                    let destination = if use_http { p.clone_url } else { p.ssh_url };
-                    let m = Mirror {
-                        origin: desc.origin,
-                        destination,
-                        refspec: desc.refspec,
-                        lfs: desc.lfs,
-                    };
-                    mirrors.push(Ok(m));
-                }
-                Err(e) => {
-                    mirrors.push(Err(MirrorError::Description(p.url, e)));
-                }
-            }
+            let repo_url = if use_http { p.clone_url } else { p.ssh_url };
+            mirrors.push(Mirror::from_description(
+                p.description.as_deref().unwrap_or_default(),
+                p.url,
+                repo_url,
+            ));
         }
         Ok(mirrors)
     }
